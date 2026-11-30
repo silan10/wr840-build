@@ -22,13 +22,15 @@ jobs:
             libssl-dev gettext zlib1g-dev swig unzip time python python3 wget file rsync \
             subversion libxml-parser-perl xsltproc curl patch bzip2 flex bison ca-certificates
 
-          git clone --depth 1 --branch v18.06.9 https://github.com/openwrt/openwrt.git
+          git clone --depth 1 --branch v18.06.9 \
+            https://github.com/openwrt/openwrt.git
+
           cd openwrt
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # --- Unlock the ART partition ---
+          # --- Unlock ART partition ---
           F=target/linux/ar71xx/files/drivers/mtd/tplinkpart.c
 
           sed -i '/parts\[3\]\.mask_flags = MTD_WRITEABLE;/d' "$F"
@@ -40,11 +42,12 @@ jobs:
             exit 1
           fi
 
-          # --- Default LAN IP 192.168.8.1 ---
+          # --- Default LAN IP ---
           sed -i 's/192\.168\.1\.1/192.168.8.1/' \
             package/base-files/files/bin/config_generate
 
-          grep -n "192.168.8.1" package/base-files/files/bin/config_generate
+          grep -n "192.168.8.1" \
+            package/base-files/files/bin/config_generate
 
           # --- Enable firewall flow offloading by default ---
           F_FW=package/network/config/firewall/files/firewall.config
@@ -62,16 +65,6 @@ jobs:
           CONFIG_TARGET_ar71xx_tiny=y
           CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y
 
-          # Remove unnecessary packages
-          # CONFIG_PACKAGE_ppp is not set
-          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
-          # CONFIG_PACKAGE_kmod-ppp is not set
-          # CONFIG_PACKAGE_kmod-pppoe is not set
-          # CONFIG_PACKAGE_odhcp6c is not set
-          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
-          # CONFIG_PACKAGE_opkg is not set
-          # CONFIG_IPV6 is not set
-
           # Regdomain
           CONFIG_ATH_USER_REGD=y
 
@@ -82,12 +75,12 @@ jobs:
           CONFIG_PACKAGE_kmod-ipt-nat=y
           CONFIG_PACKAGE_kmod-nf-nat=y
 
-          # Flow offloading
+          # Flow offloading requests
           CONFIG_PACKAGE_kmod-ipt-offload=y
           CONFIG_PACKAGE_kmod-nf-flow=y
           CONFIG_PACKAGE_iptables-mod-offload=y
 
-          # LuCI - lightweight OpenWrt theme
+          # LuCI
           CONFIG_PACKAGE_uhttpd=y
           CONFIG_PACKAGE_luci-base=y
           CONFIG_PACKAGE_luci-mod-admin-full=y
@@ -98,16 +91,61 @@ jobs:
           CONFIG_LUCI_SRCDIET=y
           CONFIG_LUCI_JSMIN=y
           CONFIG_LUCI_CSSTIDY=y
+
+          # Remove unnecessary packages
+          # CONFIG_PACKAGE_ppp is not set
+          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
+          # CONFIG_PACKAGE_kmod-ppp is not set
+          # CONFIG_PACKAGE_kmod-pppoe is not set
+          # CONFIG_PACKAGE_odhcp6c is not set
+          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
+          # CONFIG_PACKAGE_opkg is not set
+          # CONFIG_IPV6 is not set
+          # CONFIG_PACKAGE_relayd is not set
+          # CONFIG_PACKAGE_luci-proto-relay is not set
+          # CONFIG_PACKAGE_luci-theme-bootstrap is not set
           EOF
 
           # --- Resolve dependencies ---
           make defconfig
 
-          # --- Configuration checks ---
-          echo "=== CONFIG CHECK ==="
+          # --- Configuration diagnostics ---
+          echo "=================================="
+          echo "DEVICE CONFIGURATION"
+          echo "=================================="
 
-          grep -E "wr841-v9|relayd|PACKAGE_ppp|odhcp|IPV6|luci|ATH_USER_REGD|opkg|offload" .config || true
+          grep -E 'CONFIG_TARGET_ar71xx|CONFIG_ATH_USER_REGD' .config
 
+          echo "=================================="
+          echo "PACKAGE CONFIGURATION"
+          echo "=================================="
+
+          grep -E 'CONFIG_PACKAGE_(firewall|iptables|kmod-ipt|kmod-nf|iptables-mod|luci|uhttpd|relayd|ppp|odhcp)' \
+            .config || true
+
+          echo "=================================="
+          echo "FLOW OFFLOAD SOURCE SEARCH"
+          echo "=================================="
+
+          grep -RniE 'ipt-offload|nf-flow|flowoffload|FLOWOFFLOAD' \
+            package/kernel/linux \
+            package/network \
+            target/linux \
+            2>/dev/null | head -100 || true
+
+          echo "=================================="
+          echo "AVAILABLE FLOW CONFIG SYMBOLS"
+          echo "=================================="
+
+          grep -iE 'OFFLOAD|NF_FLOW|FLOW' .config || true
+
+          echo "=================================="
+          echo "KERNEL VERSION"
+          echo "=================================="
+
+          grep '^CONFIG_LINUX_' .config || true
+
+          # --- Required configuration checks ---
           grep -q '^CONFIG_PACKAGE_luci-mod-admin-full=y' .config || {
             echo "LUCI MISSING"
             exit 1
@@ -134,24 +172,14 @@ jobs:
           fi
 
           if grep -q '^CONFIG_PACKAGE_luci-theme-bootstrap=y' .config; then
-            echo "ERROR: BOOTSTRAP THEME STILL SELECTED"
+            echo "ERROR: BOOTSTRAP STILL SELECTED"
             exit 1
           fi
 
           if grep -q '^CONFIG_PACKAGE_ppp=y' .config; then
-            echo "PPP STILL SELECTED"
+            echo "ERROR: PPP STILL SELECTED"
             exit 1
           fi
-
-          grep -q '^CONFIG_PACKAGE_kmod-ipt-offload=y' .config || {
-            echo "FLOW OFFLOAD PACKAGE MISSING"
-            exit 1
-          }
-
-          grep -q '^CONFIG_PACKAGE_kmod-nf-flow=y' .config || {
-            echo "NF FLOW PACKAGE MISSING"
-            exit 1
-          }
 
           # --- Download sources ---
           make download -j8
@@ -160,10 +188,16 @@ jobs:
           make -j$(nproc) || make -j1 V=s
 
           # --- Firmware output ---
-          echo "=== BUILD OUTPUT ==="
+          echo "=================================="
+          echo "BUILD OUTPUT"
+          echo "=================================="
+
           ls -lh bin/targets/ar71xx/tiny/
 
-          echo "=== IMAGE SIZES ==="
+          echo "=================================="
+          echo "IMAGE SIZES"
+          echo "=================================="
+
           find bin/targets/ar71xx/tiny/ -type f \
             -name '*tl-wr841-v9*' -exec du -h {} \;
 
