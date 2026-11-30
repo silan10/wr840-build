@@ -1,86 +1,78 @@
 
-name: Build WR841N v9 Repeater (OpenWrt 18.06.9)
+name: Build WR841N v9 repeater (OpenWrt 18.06.9)
 
-on:
-  workflow_dispatch:
+on: workflow_dispatch
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Write build script
-        shell: bash
         run: |
           cat > build.sh <<'SCRIPT'
           set -e
-
           export DEBIAN_FRONTEND=noninteractive
           export FORCE_UNSAFE_CONFIGURE=1
 
           apt-get update
 
-          apt-get install -y \
-            build-essential \
-            libncurses5-dev \
-            libncursesw5-dev \
-            gawk git \
-            libssl-dev \
-            gettext \
-            zlib1g-dev \
-            python3 \
-            wget file rsync \
-            subversion \
-            libxml-parser-perl \
-            xsltproc curl patch \
-            bzip2 flex bison \
-            ca-certificates
+          apt-get install -y build-essential libncurses5-dev libncursesw5-dev gawk git \
+            libssl-dev gettext zlib1g-dev swig unzip time python python3 wget file rsync \
+            subversion libxml-parser-perl xsltproc curl patch bzip2 flex bison ca-certificates
 
-          # Download OpenWrt 18.06.9
-          git clone --depth 1 \
-            --branch v18.06.9 \
-            https://github.com/openwrt/openwrt.git
-
+          git clone --depth 1 --branch v18.06.9 https://github.com/openwrt/openwrt.git
           cd openwrt
 
-          # Feeds
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # ------------------------------------------------
-          # Default LAN IP
-          # ------------------------------------------------
+          # --- Unlock the ART partition ---
+          F=target/linux/ar71xx/files/drivers/mtd/tplinkpart.c
 
-          sed -i \
-            's/192\.168\.1\.1/192.168.8.1/g' \
+          sed -i '/parts\[3\]\.mask_flags = MTD_WRITEABLE;/d' "$F"
+
+          grep -n -A4 'parts\[3\]\.name' "$F"
+
+          if grep -q 'parts\[3\]\.mask_flags' "$F"; then
+            echo "ART UNLOCK FAILED"
+            exit 1
+          fi
+
+          # --- Default LAN IP 192.168.8.1 ---
+          sed -i 's/192\.168\.1\.1/192.168.8.1/' \
             package/base-files/files/bin/config_generate
 
-          # ------------------------------------------------
-          # Default firewall flow offloading
-          # ------------------------------------------------
+          grep -n "192.168.8.1" package/base-files/files/bin/config_generate
 
+          # --- Enable firewall flow offloading by default ---
           F_FW=package/network/config/firewall/files/firewall.config
 
           if [ -f "$F_FW" ]; then
             sed -i "/config defaults/a\\	option flow_offloading '1'" "$F_FW"
           else
-            echo "WARNING: firewall defaults file not found"
+            echo "FIREWALL CONFIG NOT FOUND"
+            exit 1
           fi
 
-          # ------------------------------------------------
-          # Build configuration
-          # ------------------------------------------------
-
+          # --- Configuration ---
           cat > .config <<'EOF'
           CONFIG_TARGET_ar71xx=y
           CONFIG_TARGET_ar71xx_tiny=y
           CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y
 
-          # Wireless regulatory support
+          # Remove unnecessary packages
+          # CONFIG_PACKAGE_ppp is not set
+          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
+          # CONFIG_PACKAGE_kmod-ppp is not set
+          # CONFIG_PACKAGE_kmod-pppoe is not set
+          # CONFIG_PACKAGE_odhcp6c is not set
+          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
+          # CONFIG_PACKAGE_opkg is not set
+          # CONFIG_IPV6 is not set
+
+          # Regdomain
           CONFIG_ATH_USER_REGD=y
 
           # Firewall
@@ -95,102 +87,85 @@ jobs:
           CONFIG_PACKAGE_kmod-nf-flow=y
           CONFIG_PACKAGE_iptables-mod-offload=y
 
-          # Web interface
+          # LuCI - lightweight OpenWrt theme
           CONFIG_PACKAGE_uhttpd=y
           CONFIG_PACKAGE_luci-base=y
           CONFIG_PACKAGE_luci-mod-admin-full=y
-          CONFIG_PACKAGE_liblucihttp=y
-          CONFIG_PACKAGE_liblucihttp-lua=y
           CONFIG_PACKAGE_luci-theme-openwrt=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_libiwinfo-lua=y
 
-          # Remove unnecessary packages
-          # CONFIG_PACKAGE_luci-theme-bootstrap is not set
-          # CONFIG_PACKAGE_lighttpd is not set
-          # CONFIG_PACKAGE_relayd is not set
-          # CONFIG_PACKAGE_ppp is not set
-          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
-          # CONFIG_PACKAGE_kmod-ppp is not set
-          # CONFIG_PACKAGE_kmod-pppoe is not set
-          # CONFIG_PACKAGE_odhcp6c is not set
-          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
-          # CONFIG_IPV6 is not set
+          CONFIG_LUCI_SRCDIET=y
+          CONFIG_LUCI_JSMIN=y
+          CONFIG_LUCI_CSSTIDY=y
           EOF
 
-          # Resolve dependencies
+          # --- Resolve dependencies ---
           make defconfig
 
-          # ------------------------------------------------
-          # Configuration diagnostics
-          # ------------------------------------------------
+          # --- Configuration checks ---
+          echo "=== CONFIG CHECK ==="
 
-          echo "=================================="
-          echo "FINAL CONFIGURATION"
-          echo "=================================="
+          grep -E "wr841-v9|relayd|PACKAGE_ppp|odhcp|IPV6|luci|ATH_USER_REGD|opkg|offload" .config || true
 
-          grep -E \
-            'CONFIG_PACKAGE_(kmod-ipt-offload|kmod-nf-flow|iptables-mod-offload|firewall|luci-base)=' \
-            .config || true
-
-          grep -E \
-            'CONFIG_(NF_FLOW|NETFILTER_XT_TARGET_FLOWOFFLOAD|IP_NF_TARGET_FLOWOFFLOAD)=' \
-            .config || true
-
-          grep -q \
-            'CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y' \
-            .config || {
-              echo "ERROR: WRONG DEVICE"
-              exit 1
-            }
-
-          grep -q 'CONFIG_PACKAGE_luci-base=y' .config || {
-            echo "ERROR: LUCI MISSING"
+          grep -q '^CONFIG_PACKAGE_luci-mod-admin-full=y' .config || {
+            echo "LUCI MISSING"
             exit 1
           }
 
-          grep -q 'CONFIG_ATH_USER_REGD=y' .config || {
-            echo "ERROR: ATH USER REGD MISSING"
+          grep -q '^CONFIG_PACKAGE_luci-theme-openwrt=y' .config || {
+            echo "OPENWRT THEME MISSING"
             exit 1
           }
 
-          # Do not silently accept missing flow-offload packages.
-          if ! grep -q 'CONFIG_PACKAGE_kmod-ipt-offload=y' .config; then
-            echo "WARNING: kmod-ipt-offload unavailable or deselected"
-            echo "Inspecting package availability:"
-            grep -R -n 'Package/kmod-ipt-offload' package/ target/ 2>/dev/null || true
+          grep -q '^CONFIG_ATH_USER_REGD=y' .config || {
+            echo "ATH_USER_REGD MISSING"
+            exit 1
+          }
+
+          grep -q '^CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y' .config || {
+            echo "WRONG DEVICE"
+            exit 1
+          }
+
+          if grep -q '^CONFIG_PACKAGE_relayd=y' .config; then
+            echo "ERROR: RELAYD STILL SELECTED"
             exit 1
           fi
 
-          if ! grep -q 'CONFIG_PACKAGE_kmod-nf-flow=y' .config; then
-            echo "ERROR: kmod-nf-flow missing"
+          if grep -q '^CONFIG_PACKAGE_luci-theme-bootstrap=y' .config; then
+            echo "ERROR: BOOTSTRAP THEME STILL SELECTED"
             exit 1
           fi
 
-          # ------------------------------------------------
-          # Download and compile
-          # ------------------------------------------------
+          if grep -q '^CONFIG_PACKAGE_ppp=y' .config; then
+            echo "PPP STILL SELECTED"
+            exit 1
+          fi
 
+          grep -q '^CONFIG_PACKAGE_kmod-ipt-offload=y' .config || {
+            echo "FLOW OFFLOAD PACKAGE MISSING"
+            exit 1
+          }
+
+          grep -q '^CONFIG_PACKAGE_kmod-nf-flow=y' .config || {
+            echo "NF FLOW PACKAGE MISSING"
+            exit 1
+          }
+
+          # --- Download sources ---
           make download -j8
 
+          # --- Compile ---
           make -j$(nproc) || make -j1 V=s
 
-          # ------------------------------------------------
-          # Firmware output
-          # ------------------------------------------------
-
-          echo "=================================="
-          echo "BUILD OUTPUT"
-          echo "=================================="
-
+          # --- Firmware output ---
+          echo "=== BUILD OUTPUT ==="
           ls -lh bin/targets/ar71xx/tiny/
 
-          echo "=================================="
-          echo "FIRMWARE IMAGE SIZES"
-          echo "=================================="
-
-          find bin/targets/ar71xx/tiny/ \
-            -type f \
-            \( -name '*tl-wr841-v9*' -o -name '*.bin' \) \
-            -exec du -h {} \;
+          echo "=== IMAGE SIZES ==="
+          find bin/targets/ar71xx/tiny/ -type f \
+            -name '*tl-wr841-v9*' -exec du -h {} \;
 
           SCRIPT
 
@@ -205,8 +180,7 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: wr841n-v9-openwrt-18.06.9
-          path: |
-            openwrt/bin/targets/ar71xx/tiny/*tl-wr841-v9*
+          name: wr841n-v9-repeater-flow-offload
+          path: openwrt/bin/targets/ar71xx/tiny/*tl-wr841-v9*
           if-no-files-found: error
           retention-days: 14
