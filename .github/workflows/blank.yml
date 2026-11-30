@@ -5,8 +5,11 @@ on: workflow_dispatch
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
+      - name: Checkout / Prep
+        uses: actions/checkout@v4
+
       - name: Write build script
         run: |
           cat > build.sh <<'SCRIPT'
@@ -23,36 +26,25 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # --- Unlock the ART partition ---
-          F=target/linux/ar71xx/files/drivers/mtd/tplinkpart.c
-          sed -i '/parts\[3\]\.mask_flags = MTD_WRITEABLE;/d' $F
-          grep -n -A4 'parts\[3\]\.name' $F
-          if grep -q 'parts\[3\]\.mask_flags' $F; then echo "ART UNLOCK FAILED"; exit 1; fi
+       
 
-          # --- Default LAN IP 192.168.8.1 (avoids clash with the upstream router) ---
+          # --- 3. Force Enable Flow Offloading ---
+          F_FW=package/network/config/firewall/files/firewall.config
+          sed -i "/config defaults/a \\\toption flow_offloading '1'" "$F_FW"
+
+          # --- 4. Default LAN IP 192.168.8.1 ---
           sed -i 's/192\.168\.1\.1/192.168.8.1/' package/base-files/files/bin/config_generate
-          grep -n "192.168.8.1" package/base-files/files/bin/config_generate
 
-          # --- Config ---
+          # --- 5. Config ---
           cat > .config <<'EOF'
           CONFIG_TARGET_ar71xx=y
           CONFIG_TARGET_ar71xx_tiny=y
           CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y
 
-          # Remove what a repeater doesn't need
-          # CONFIG_PACKAGE_ppp is not set
-          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
-          # CONFIG_PACKAGE_kmod-ppp is not set
-          # CONFIG_PACKAGE_kmod-pppoe is not set
-          # CONFIG_PACKAGE_odhcp6c is not set
-          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
-          # CONFIG_PACKAGE_opkg is not set
-          # CONFIG_IPV6 is not set
-
           # Regdomain: follow the user's setting
           CONFIG_ATH_USER_REGD=y
 
-          # LuCI (simple: system, network, wireless, firewall, relay)
+          # Flow Offloading Modules
           CONFIG_PACKAGE_firewall=y
           CONFIG_PACKAGE_iptables=y
           CONFIG_PACKAGE_kmod-ipt-core=y
@@ -61,31 +53,37 @@ jobs:
           CONFIG_PACKAGE_kmod-ipt-offload=y
           CONFIG_PACKAGE_kmod-nf-flow=y
           CONFIG_PACKAGE_iptables-mod-offload=y
+
           # USE NATIVE UHTTPD + LIGHT LUCI THEME (Max space saving)
           CONFIG_PACKAGE_uhttpd=y
           CONFIG_PACKAGE_luci-base=y
           CONFIG_PACKAGE_luci-mod-admin-full=y
           CONFIG_PACKAGE_liblucihttp=y
           CONFIG_PACKAGE_liblucihttp-lua=y
-          
-          # Use the ultra-light openwrt theme instead of bootstrap
           CONFIG_PACKAGE_luci-theme-openwrt=y
           
-          # Explicitly remove the heavy Bootstrap theme
+          # Remove heavy packages to fit in 4MB
           # CONFIG_PACKAGE_luci-theme-bootstrap is not set
-          
-          # Explicitly remove lighttpd (we don't need it)
-          CONFIG_PACKAGE_lighttpd is not set
+          # CONFIG_PACKAGE_lighttpd is not set
+          # CONFIG_PACKAGE_relayd is not set
+          # CONFIG_PACKAGE_ppp is not set
+          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
+          # CONFIG_PACKAGE_kmod-ppp is not set
+          # CONFIG_PACKAGE_kmod-pppoe is not set
+          # CONFIG_PACKAGE_odhcp6c is not set
+          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
+          # CONFIG_PACKAGE_opkg is not set
+          # CONFIG_IPV6 is not set
           EOF
           make defconfig
 
           echo "=== Config check ==="
-          grep -E "wr841-v9|relayd|PACKAGE_ppp|odhcp|IPV6|luci|ATH_USER_REGD|opkg" .config || true
-          grep -q "CONFIG_PACKAGE_relayd=y" .config || { echo "RELAYD MISSING"; exit 1; }
           grep -q "CONFIG_PACKAGE_luci-mod-admin-full=y" .config || { echo "LUCI MISSING"; exit 1; }
           grep -q "CONFIG_ATH_USER_REGD=y" .config || { echo "ATH_USER_REGD MISSING"; exit 1; }
+          grep -q "CONFIG_PACKAGE_kmod-ipt-offload=y" .config || { echo "FLOW OFFLOAD MISSING"; exit 1; }
           grep -q "CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y" .config || { echo "WRONG DEVICE"; exit 1; }
-          if grep -q "CONFIG_PACKAGE_ppp=y" .config; then echo "PPP STILL SELECTED"; exit 1; fi
+          if grep -q "CONFIG_PACKAGE_ppp=y" .config; then echo "ERROR: PPP STILL SELECTED"; exit 1; fi
+          if grep -q "CONFIG_PACKAGE_relayd=y" .config; then echo "ERROR: RELAYD STILL SELECTED"; exit 1; fi
 
           make download -j8
           make -j$(nproc) || make -j1 V=s
@@ -99,6 +97,6 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: wr841n-v9-repeater
+          name: wr841n-v9-repeater-uhttpd-31.5dbm
           path: openwrt/bin/targets/ar71xx/tiny/*tl-wr841-v9*
           if-no-files-found: error
