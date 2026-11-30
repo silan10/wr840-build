@@ -49,23 +49,33 @@ jobs:
           # CONFIG_PACKAGE_opkg is not set
           # CONFIG_IPV6 is not set
 
-          # relayd (Wi-Fi client bridge)
-          CONFIG_PACKAGE_relayd=y
-
           # Regdomain: follow the user's setting
           CONFIG_ATH_USER_REGD=y
 
           # LuCI (simple: system, network, wireless, firewall, relay)
+          CONFIG_PACKAGE_firewall=y
+          CONFIG_PACKAGE_iptables=y
+          CONFIG_PACKAGE_kmod-ipt-core=y
+          CONFIG_PACKAGE_kmod-ipt-nat=y
+          CONFIG_PACKAGE_kmod-nf-nat=y
+          CONFIG_PACKAGE_kmod-ipt-offload=y
+          CONFIG_PACKAGE_kmod-nf-flow=y
+          CONFIG_PACKAGE_iptables-mod-offload=y
+          # USE NATIVE UHTTPD + LIGHT LUCI THEME (Max space saving)
           CONFIG_PACKAGE_uhttpd=y
           CONFIG_PACKAGE_luci-base=y
           CONFIG_PACKAGE_luci-mod-admin-full=y
-          CONFIG_PACKAGE_luci-theme-bootstrap=y
-          CONFIG_PACKAGE_luci-app-firewall=y
-          CONFIG_PACKAGE_luci-proto-relay=y
-          CONFIG_PACKAGE_libiwinfo-lua=y
-          CONFIG_LUCI_SRCDIET=y
-          CONFIG_LUCI_JSMIN=y
-          CONFIG_LUCI_CSSTIDY=y
+          CONFIG_PACKAGE_liblucihttp=y
+          CONFIG_PACKAGE_liblucihttp-lua=y
+          
+          # Use the ultra-light openwrt theme instead of bootstrap
+          CONFIG_PACKAGE_luci-theme-openwrt=y
+          
+          # Explicitly remove the heavy Bootstrap theme
+          # CONFIG_PACKAGE_luci-theme-bootstrap is not set
+          
+          # Explicitly remove lighttpd (we don't need it)
+          CONFIG_PACKAGE_lighttpd is not set
           EOF
           make defconfig
 
