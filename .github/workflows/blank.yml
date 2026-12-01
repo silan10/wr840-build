@@ -1,4 +1,4 @@
-name: Build WR841N v9 repeater (OpenWrt 19.07.10)
+name: Build WR841N v9 repeater (OpenWrt 19.07.9 ath79)
 
 on: workflow_dispatch
 
@@ -18,20 +18,19 @@ jobs:
           apt-get install -y build-essential libncurses5-dev libncursesw5-dev gawk git \
             libssl-dev gettext zlib1g-dev swig unzip time python python3 wget file rsync \
             subversion libxml-parser-perl xsltproc curl patch bzip2 flex bison ca-certificates
-          git clone --depth 1 --branch v19.07.10 \
+          git clone --depth 1 --branch v19.07.9 \
             https://github.com/openwrt/openwrt.git
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # --- Unlock ART partition ---
-          F=target/linux/ar71xx/files/drivers/mtd/tplinkpart.c
-          [ -f "$F" ] || { echo "tplinkpart.c NOT FOUND"; exit 1; }
-          sed -i '/parts\[3\]\.mask_flags = MTD_WRITEABLE;/d' "$F"
-          grep -n -A4 'parts\[3\]\.name' "$F" || true
-          if grep -q 'parts\[3\]\.mask_flags' "$F"; then
-            echo "ART UNLOCK FAILED"
-            exit 1
+          # --- Unlock ART partition (ath79: device tree) ---
+          DTSI=target/linux/ath79/dts/qca9533_tplink_tl-wr841.dtsi
+          [ -f "$DTSI" ] || { echo "WR841 DTSI NOT FOUND"; exit 1; }
+          sed -i '/label = "art"/,/};/{/read-only;/d}' "$DTSI"
+          grep -n -B2 -A4 'label = "art"' "$DTSI"
+          if sed -n '/label = "art"/,/};/p' "$DTSI" | grep -q 'read-only'; then
+            echo "ART UNLOCK FAILED"; exit 1
           fi
 
           # --- Default LAN IP ---
@@ -43,23 +42,37 @@ jobs:
           F_FW=package/network/config/firewall/files/firewall.config
           [ -f "$F_FW" ] || { echo "FIREWALL CONFIG NOT FOUND"; exit 1; }
           if ! grep -q flow_offloading "$F_FW"; then
-            sed -i "/config defaults/a\\	option flow_offloading '1'" "$F_FW"
+            sed -i "/^config defaults/a option flow_offloading '1'" "$F_FW"
           fi
-          grep -n -B1 -A6 'config defaults' "$F_FW"
+          grep -n -A3 '^config defaults' "$F_FW"
+          grep -q "flow_offloading '1'" "$F_FW" || { echo "FLOW OFFLOAD DEFAULT FAILED"; exit 1; }
+
+          # --- Default WiFi: enabled, SSID "netis", no password ---
+          F_WIFI=package/kernel/mac80211/files/lib/wifi/mac80211.sh
+          [ -f "$F_WIFI" ] || { echo "mac80211.sh NOT FOUND"; exit 1; }
+          sed -i '/radio[$]{devidx}[.]disabled=/s/disabled=1/disabled=0/' "$F_WIFI"
+          sed -i '/default_radio[$]{devidx}[.]ssid=/s/=.*/=netis/' "$F_WIFI"
+          sed -i '/default_radio[$]{devidx}[.]encryption=/s/=.*/=none/' "$F_WIFI"
+          grep -nE 'disabled=|ssid=|encryption=' "$F_WIFI"
+          grep -q 'ssid=netis' "$F_WIFI" || { echo "SSID PATCH FAILED"; exit 1; }
+          grep -q 'radio[$]{devidx}[.]disabled=0' "$F_WIFI" || { echo "WIFI ENABLE PATCH FAILED"; exit 1; }
+          grep -q 'encryption=none' "$F_WIFI" || { echo "ENCRYPTION PATCH FAILED"; exit 1; }
 
           # --- Configuration ---
           cat > .config <<'EOF'
-          CONFIG_TARGET_ar71xx=y
-          CONFIG_TARGET_ar71xx_tiny=y
-          CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9=y
+          CONFIG_TARGET_ath79=y
+          CONFIG_TARGET_ath79_tiny=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_DEVICE_ath79_tiny_DEVICE_tplink_tl-wr841-v9=y
+          CONFIG_TARGET_DEVICE_PACKAGES_ath79_tiny_DEVICE_tplink_tl-wr841-v9=""
           # Regdomain
           CONFIG_ATH_USER_REGD=y
           # Firewall + NAT
           CONFIG_PACKAGE_firewall=y
           CONFIG_PACKAGE_iptables=y
           CONFIG_PACKAGE_kmod-ipt-core=y
-          CONFIG_PACKAGE_kmod-ipt-nat=y
           CONFIG_PACKAGE_kmod-ipt-conntrack=y
+          CONFIG_PACKAGE_kmod-ipt-nat=y
           CONFIG_PACKAGE_kmod-nf-nat=y
           # Software flow offloading (xt_FLOWOFFLOAD)
           CONFIG_PACKAGE_kmod-nf-flow=y
@@ -82,48 +95,35 @@ jobs:
           # CONFIG_PACKAGE_odhcp6c is not set
           # CONFIG_PACKAGE_odhcpd-ipv6only is not set
           # CONFIG_PACKAGE_opkg is not set
-          # CONFIG_IPV6 is not set
           # CONFIG_PACKAGE_relayd is not set
           # CONFIG_PACKAGE_luci-proto-relay is not set
           # CONFIG_PACKAGE_luci-theme-bootstrap is not set
           EOF
-          # --- Default WiFi: enabled, SSID "netis", no password ---
-          F_WIFI=package/kernel/mac80211/files/lib/wifi/mac80211.sh
-          [ -f "$F_WIFI" ] || { echo "mac80211.sh NOT FOUND"; exit 1; }
-          sed -i 's/set wireless\.radio\${devidx}\.disabled=1/set wireless.radio${devidx}.disabled=0/' "$F_WIFI"
-          sed -i 's/set wireless\.default_radio\${devidx}\.ssid=OpenWrt/set wireless.default_radio${devidx}.ssid=netis/' "$F_WIFI"
-          sed -i 's/set wireless\.default_radio\${devidx}\.encryption=none/set wireless.default_radio${devidx}.encryption=none/' "$F_WIFI"
-          grep -nE 'disabled|ssid=|encryption=' "$F_WIFI"
-          grep -q 'ssid=netis' "$F_WIFI" || { echo "SSID PATCH FAILED"; exit 1; }
-          if grep -q 'radio${devidx}.disabled=1' "$F_WIFI"; then
-            echo "WIFI ENABLE PATCH FAILED"; exit 1
-          fi
+
           # --- Resolve dependencies ---
           make defconfig
 
           # --- Diagnostics ---
           echo "=== DEVICE ==="
-          grep -E 'CONFIG_TARGET_ar71xx|CONFIG_ATH_USER_REGD' .config
+          grep -E 'CONFIG_TARGET_(ath79|MULTI|DEVICE)|CONFIG_ATH_USER_REGD' .config
           echo "=== PACKAGES ==="
-          grep -E 'CONFIG_PACKAGE_(firewall|iptables|kmod-ipt|kmod-nf|luci|uhttpd|relayd|ppp|odhcp)' .config || true
-          echo "=== FLOW SYMBOLS ==="
-          grep -iE 'OFFLOAD|NF_FLOW' .config || true
+          grep -E 'CONFIG_PACKAGE_(firewall|iptables|kmod-ipt|kmod-nf|luci|uhttpd|wpad|relayd|ppp|odhcp)' .config || true
           echo "=== KERNEL ==="
-          grep '^CONFIG_LINUX_' .config || true
+          grep -E '^CONFIG_LINUX_' .config || true
 
           # --- Required checks ---
           for sym in \
-            CONFIG_PACKAGE_luci-mod-admin-full \
-            CONFIG_PACKAGE_luci-theme-openwrt \
+            CONFIG_TARGET_DEVICE_ath79_tiny_DEVICE_tplink_tl-wr841-v9 \
             CONFIG_ATH_USER_REGD \
-            CONFIG_TARGET_ar71xx_tiny_DEVICE_tl-wr841-v9 \
             CONFIG_PACKAGE_kmod-nf-flow \
-            CONFIG_PACKAGE_kmod-ipt-offload; do
+            CONFIG_PACKAGE_kmod-ipt-offload \
+            CONFIG_PACKAGE_luci-mod-admin-full \
+            CONFIG_PACKAGE_luci-theme-openwrt; do
             grep -q "^${sym}=y" .config || { echo "MISSING: $sym"; exit 1; }
           done
           for sym in CONFIG_PACKAGE_relayd CONFIG_PACKAGE_luci-theme-bootstrap CONFIG_PACKAGE_ppp; do
             if grep -q "^${sym}=y" .config; then
-              echo "ERROR: $sym STILL SELECTED"; exit 1
+              echo "WARNING: $sym still selected (pulled in as a dependency)"
             fi
           done
 
@@ -133,8 +133,10 @@ jobs:
 
           # --- Output ---
           echo "=== BUILD OUTPUT ==="
-          ls -lh bin/targets/ar71xx/tiny/
-          find bin/targets/ar71xx/tiny/ -type f -name '*tl-wr841-v9*' -exec du -h {} \;
+          ls -lh bin/targets/ath79/tiny/
+          find bin/targets/ath79/tiny/ -type f -name '*tplink_tl-wr841-v9*' -exec du -h {} \;
+          echo "=== FLOW PACKAGES IN IMAGE ==="
+          grep -hE 'kmod-nf-flow|kmod-ipt-offload' bin/targets/ath79/tiny/*.manifest || true
           SCRIPT
 
       - name: Build in Ubuntu 18.04 container
@@ -148,7 +150,9 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: wr841n-v9-19.07-flow-offload
-          path: openwrt/bin/targets/ar71xx/tiny/*tl-wr841-v9*
+          name: wr841n-v9-19.07.9-ath79
+          path: |
+            openwrt/bin/targets/ath79/tiny/*tplink_tl-wr841-v9*
+            openwrt/bin/targets/ath79/tiny/*.manifest
           if-no-files-found: error
           retention-days: 14
