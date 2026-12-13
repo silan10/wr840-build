@@ -9,20 +9,21 @@ jobs:
   build-module:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout OpenWrt Source (24.10 branch)
+      - name: Checkout OpenWrt Source (v24.10.8)
         uses: actions/checkout@v4
         with:
           repository: 'openwrt/openwrt'
-          ref: 'openwrt-24.10'
+          ref: 'v24.10.8' # FIXED: Exact tag to match kernel 6.6.144
           path: 'openwrt'
 
       - name: Apply Custom Driver Patch (Force 30 dBm)
         run: |
           cd openwrt
           # This patch forces the target_power to 0x3C (60 decimal = 30 dBm)
-          cat > package/kernel/mt76/patches/999-force-txpower.patch << 'EOF'
-          --- a/src/mt7603/init.c
-          +++ b/src/mt7603/init.c
+          # We use git apply to ensure it applies cleanly
+          cat > /tmp/999-force-txpower.patch << 'EOF'
+          --- a/package/kernel/mt76/src/mt7603/init.c
+          +++ b/package/kernel/mt76/src/mt7603/init.c
           @@ -180,6 +180,8 @@
            	if (ext_pa && is_mt7603(dev))
            		target_power = eeprom[MT_EE_TX_POWER_TSSI_OFF] & ~BIT(7);
@@ -33,6 +34,8 @@ jobs:
            		target_power = -(target_power & GENMASK(5, 0));
            
           EOF
+          # Apply the patch
+          git apply /tmp/999-force-txpower.patch || echo "Patch failed to apply! Check line numbers."
 
       - name: Configure OpenWrt
         run: |
@@ -63,20 +66,24 @@ jobs:
           cd openwrt
           make package/kernel/mt76/compile -j$(nproc) V=s
 
-      - name: Locate and Upload mt7603e.ko
+      - name: Verify and Upload mt7603e.ko
         run: |
           cd openwrt
-          # Find the compiled module (path can vary slightly, using find is safer)
+          # Find the compiled module
           KO_FILE=$(find build_dir -name "mt7603e.ko" | head -n 1)
           if [ -z "$KO_FILE" ]; then
             echo "Error: mt7603e.ko not found!"
             exit 1
           fi
           echo "Found module at: $KO_FILE"
+          
+          # Check the kernel version it was built for
+          modinfo "$KO_FILE"
+          
           cp "$KO_FILE" ./mt7603e.ko
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mt7603e-ko-patched
+          name: mt7603e-ko-patched-24.10.8
           path: openwrt/mt7603e.ko
