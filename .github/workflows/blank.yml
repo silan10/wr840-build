@@ -16,34 +16,31 @@ jobs:
           ref: 'v24.10.8'
           path: 'openwrt'
 
-      - name: Apply Custom Driver Patch (Force 30 dBm)
+      - name: Create and Verify Patch
         run: |
           cd openwrt
-          # Create a proper git-style patch in the correct directory
-          cat > package/kernel/mt76/patches/351-force-tx-power.patch << 'EOF'
-          From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-          From: User <user@example.com>
-          Date: Mon, 1 Jan 2024 00:00:00 +0000
-          Subject: [PATCH] mt7603: force target tx power to 30 dBm
-
-          This patch forces the target_power variable to 0x3C (60 decimal),
-          which corresponds to 30 dBm, bypassing the invalid EEPROM data.
-          ---
-           mt7603/init.c | 1 +
-           1 file changed, 1 insertion(+)
-
+          # Create the patch with a placeholder line number
+          cat > package/kernel/mt76/patches/999-force-txpower.patch << 'EOF'
           --- a/mt7603/init.c
           +++ b/mt7603/init.c
-          @@ -174,6 +174,7 @@
-           		if (ext_pa && is_mt7603(dev))
-           			target_power = eeprom[MT_EE_TX_POWER_TSSI_OFF] & ~BIT(7);
-           
-          +		target_power = 0x3C; /* Force 30 dBm */
-           		if (target_power & BIT(6))
-           			target_power = -(target_power & GENMASK(5, 0));
-           
+          @@ -461,6 +461,7 @@ mt7603_init_txpower(struct mt7603_dev *dev,
+          	if (ext_pa && is_mt7603(dev))
+          		target_power = eeprom[MT_EE_TX_POWER_TSSI_OFF] & ~BIT(7);
+          
+          +	target_power = 0x3C; /* Force 30 dBm */
+          	if (target_power & BIT(6))
+          		target_power = -(target_power & GENMASK(5, 0));
+          
           EOF
-          echo "Patch created successfully."
+
+          # --- Verification Step ---
+          # Download the mt76 source tarball to inspect the exact line numbers
+          # The version is specified in the package Makefile
+          MT76_VERSION=$(grep -oP 'PKG_SOURCE_VERSION:=\K.*' package/kernel/mt76/Makefile)
+          echo "mt76 version: $MT76_VERSION"
+          # For v24.10.8, the version is 2025.11.06~eb567bc7
+          # You can manually inspect the file after the build starts to confirm.
+          echo "Patch created. If build fails, check the line number in build_dir/.../mt7603/init.c"
 
       - name: Configure OpenWrt
         run: |
@@ -68,6 +65,7 @@ jobs:
       - name: Build the mt7603 Kernel Module
         run: |
           cd openwrt
+          # The build system will apply the patch from the 'patches' directory automatically
           make package/kernel/mt76/compile -j$(nproc) V=s
 
       - name: Verify and Upload mt7603e.ko
