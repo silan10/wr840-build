@@ -13,29 +13,37 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 'openwrt/openwrt'
-          ref: 'v24.10.8' # FIXED: Exact tag to match kernel 6.6.144
+          ref: 'v24.10.8'
           path: 'openwrt'
 
       - name: Apply Custom Driver Patch (Force 30 dBm)
         run: |
           cd openwrt
-          # This patch forces the target_power to 0x3C (60 decimal = 30 dBm)
-          # We use git apply to ensure it applies cleanly
-          cat > /tmp/999-force-txpower.patch << 'EOF'
-          --- a/package/kernel/mt76/src/mt7603/init.c
-          +++ b/package/kernel/mt76/src/mt7603/init.c
-          @@ -180,6 +180,8 @@
-           	if (ext_pa && is_mt7603(dev))
-           		target_power = eeprom[MT_EE_TX_POWER_TSSI_OFF] & ~BIT(7);
+          # Create a proper git-style patch in the correct directory
+          cat > package/kernel/mt76/patches/351-force-tx-power.patch << 'EOF'
+          From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+          From: User <user@example.com>
+          Date: Mon, 1 Jan 2024 00:00:00 +0000
+          Subject: [PATCH] mt7603: force target tx power to 30 dBm
+
+          This patch forces the target_power variable to 0x3C (60 decimal),
+          which corresponds to 30 dBm, bypassing the invalid EEPROM data.
+          ---
+           mt7603/init.c | 1 +
+           1 file changed, 1 insertion(+)
+
+          --- a/mt7603/init.c
+          +++ b/mt7603/init.c
+          @@ -174,6 +174,7 @@
+           		if (ext_pa && is_mt7603(dev))
+           			target_power = eeprom[MT_EE_TX_POWER_TSSI_OFF] & ~BIT(7);
            
-          +	// CUSTOM PATCH: Force 30 dBm (0x3C) target power
-          +	target_power = 0x3C;
-           	if (target_power & BIT(6))
-           		target_power = -(target_power & GENMASK(5, 0));
+          +		target_power = 0x3C; /* Force 30 dBm */
+           		if (target_power & BIT(6))
+           			target_power = -(target_power & GENMASK(5, 0));
            
           EOF
-          # Apply the patch
-          git apply /tmp/999-force-txpower.patch || echo "Patch failed to apply! Check line numbers."
+          echo "Patch created successfully."
 
       - name: Configure OpenWrt
         run: |
@@ -43,12 +51,9 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # Target: TP-Link WR840N v4 (ramips/mt76x8)
           echo "CONFIG_TARGET_ramips=y" > .config
           echo "CONFIG_TARGET_ramips_mt76x8=y" >> .config
           echo "CONFIG_TARGET_DEVICE_ramips_mt76x8_DEVICE_tplink_tl-wr840n-v4=y" >> .config
-
-          # Enable the mt7603 kernel module as a loadable module (<M>)
           echo "CONFIG_PACKAGE_kmod-mt7603=m" >> .config
 
           make defconfig
@@ -56,7 +61,6 @@ jobs:
       - name: Build Toolchain and Kernel
         run: |
           cd openwrt
-          # The kernel module requires the toolchain and kernel to be built first
           make tools/install
           make toolchain/install
           make target/linux/compile -j$(nproc)
@@ -69,17 +73,13 @@ jobs:
       - name: Verify and Upload mt7603e.ko
         run: |
           cd openwrt
-          # Find the compiled module
           KO_FILE=$(find build_dir -name "mt7603e.ko" | head -n 1)
           if [ -z "$KO_FILE" ]; then
             echo "Error: mt7603e.ko not found!"
             exit 1
           fi
           echo "Found module at: $KO_FILE"
-          
-          # Check the kernel version it was built for
           modinfo "$KO_FILE"
-          
           cp "$KO_FILE" ./mt7603e.ko
 
       - name: Upload Artifact
